@@ -426,19 +426,19 @@ def parse_excel(file_bytes):
 
         # Approved Word template's fixed name/code directory. Never derive
         # codes from worksheet column position. Names absent from this directory
-        # (e.g. newcomer 周彥璋) remain unnumbered.
+        # remain unnumbered.
         approved_internal_codes = {
             '林筠臻': 23, '黃雅琳': 26, '洪君智': 27,
             '楊智為': 28, '陳淑卿': 29, '謝函儒': 31,
             '曾義雄': 33, '姚宗志': 35, '柯育婷': 36,
-            '林裕善': 38, '王庭偉': 39, '林家豪': 41,
+            '林裕善': 38, '王庭偉': 39, '周彥璋': 40, '林家豪': 41,
             '張銥凌': 42, '翁水成': 43, '洪呈欣': 44,
             '簡竹芳': 45, '沈宗漢': 46, '曾煙煌': 47,
             '陳駿騰': 48, '李智偉': 50, '林新慶': 51,
             '李金孔': 52, '董安民': 53, '陳昱靜': 54,
         }
         unknown = sorted(set(internal_cols.values()) -
-                         set(approved_internal_codes) - {'周彥璋'})
+                         set(approved_internal_codes))
         if unknown:
             raise ValueError('全隊大表有未核對代號的人員：' + '、'.join(unknown))
         # A new hire without an assigned code is retained for status
