@@ -424,25 +424,30 @@ def parse_excel(file_bytes):
                 internal_cols[col] = name
                 staff_from_excel[name] = True
 
-        # Approved Word template's fixed name/code directory. Never derive
-        # codes from worksheet column position. Names absent from this directory
-        # (e.g. newcomer 周彥璋) remain unnumbered.
-        approved_internal_codes = {
-            '林筠臻': 23, '黃雅琳': 26, '洪君智': 27,
-            '楊智為': 28, '陳淑卿': 29, '謝函儒': 31,
-            '曾義雄': 33, '姚宗志': 35, '柯育婷': 36,
-            '林裕善': 38, '王庭偉': 39, '林家豪': 41,
-            '張銥凌': 42, '翁水成': 43, '洪呈欣': 44,
-            '簡竹芳': 45, '沈宗漢': 46, '曾煙煌': 47,
-            '陳駿騰': 48, '李智偉': 50, '林新慶': 51,
-            '李金孔': 52, '董安民': 53, '陳昱靜': 54,
-        }
-        unknown = sorted(set(internal_cols.values()) -
-                         set(approved_internal_codes) - {'周彥璋'})
-        if unknown:
-            raise ValueError('全隊大表有未核對代號的人員：' + '、'.join(unknown))
-        # A new hire without an assigned code is retained for status
-        # auditing, but must never receive an invented number.
+        # Read the authoritative monthly directory, not a global name map.
+        if (str(ws_all['BQ39'].value or '').strip() != '編號' or
+                str(ws_all['BS39'].value or '').strip() != '姓名'):
+            raise ValueError('全隊大表內勤名冊標題異常，請核對 BQ39/BS39')
+        approved_internal_codes = {}
+        used_codes = set()
+        for roster_row in range(40, 71):
+            code = ws_all.cell(roster_row, 69).value  # BQ
+            name = str(ws_all.cell(roster_row, 71).value or '').strip()  # BS
+            if not name or code is None:
+                continue
+            if not isinstance(code, (int, float)) or int(code) != code or not 21 <= code <= 54:
+                raise ValueError(f'內勤名冊代號異常：{name} {code}')
+            code = int(code)
+            if code in used_codes or name in approved_internal_codes:
+                raise ValueError(f'內勤名冊重複姓名或代號：{name} {code}')
+            used_codes.add(code)
+            approved_internal_codes[name] = code
+        # Explicit approved leave-without-pay exception.
+        if '林筠臻' in internal_cols.values() and '林筠臻' not in approved_internal_codes:
+            if 23 in used_codes:
+                raise ValueError('留職停薪固定代號 23 衝突')
+            approved_internal_codes['林筠臻'] = 23
+        # Unnumbered personnel retain daily status but no invented code.
         for row in range(3, ws_all.max_row + 1):
             raw_date = ws_all.cell(row, 47).value
             if isinstance(raw_date, datetime):
