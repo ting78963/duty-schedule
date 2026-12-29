@@ -329,7 +329,7 @@ def parse_excel(file_bytes):
     if not ws_ext:
         ws_ext = wb.worksheets[0]
 
-    # 原始 115 年 11 月 Excel：第 2 列為姓名，第 3 列起為每日資料
+    # 每月外勤大表：第 2 列為姓名，空白名額不算人員，第 3 列起為每日資料
     name_cols = {}
     for c in range(3, min(ws_ext.max_column, 41)+1, 2):
         v = ws_ext.cell(row=2, column=c).value
@@ -424,25 +424,41 @@ def parse_excel(file_bytes):
                 internal_cols[col] = name
                 staff_from_excel[name] = True
 
-        # Approved Word template's fixed name/code directory. Never derive
-        # codes from worksheet column position. Names absent from this directory
-        # remain unnumbered.
-        approved_internal_codes = {
-            '林筠臻': 23, '黃雅琳': 26, '洪君智': 27,
-            '楊智為': 28, '陳淑卿': 29, '謝函儒': 31,
-            '曾義雄': 33, '姚宗志': 35, '柯育婷': 36,
-            '林裕善': 38, '王庭偉': 39, '周彥璋': 40, '林家豪': 41,
-            '張銥凌': 42, '翁水成': 43, '洪呈欣': 44,
-            '簡竹芳': 45, '沈宗漢': 46, '曾煙煌': 47,
-            '陳駿騰': 48, '李智偉': 50, '林新慶': 51,
-            '李金孔': 52, '董安民': 53, '陳昱靜': 54,
-        }
-        unknown = sorted(set(internal_cols.values()) -
-                         set(approved_internal_codes))
-        if unknown:
-            raise ValueError('全隊大表有未核對代號的人員：' + '、'.join(unknown))
+        # Read the monthly official directory below the daily schedule.
+        # BQ/BS are status columns above this header, not roster entries.
+        roster_headers = [row for row in range(3, ws_all.max_row + 1)
+                          if str(ws_all.cell(row, 69).value or '').strip() == '編號'
+                          and str(ws_all.cell(row, 71).value or '').strip() == '姓名']
+        if len(roster_headers) != 1:
+            raise ValueError('全隊大表找不到唯一的內勤編號／姓名名冊')
+        monthly_internal_codes = {}
+        assigned_codes = set()
+        for row in range(roster_headers[0] + 1, ws_all.max_row + 1):
+            raw_code = ws_all.cell(row, 69).value
+            name = str(ws_all.cell(row, 71).value or '').strip()
+            if raw_code in (None, '') or not name:
+                continue  # Group label, vacant slot or unnumbered newcomer.
+            if not str(raw_code).strip().isdigit():
+                raise ValueError(f'內勤名冊第 {row} 列代號不是整數')
+            code = int(raw_code)
+            if not 21 <= code <= 59:
+                raise ValueError(f'內勤名冊第 {row} 列代號 {code} 超出內勤範圍')
+            if name in monthly_internal_codes or code in assigned_codes:
+                raise ValueError(f'內勤名冊第 {row} 列姓名或代號重複')
+            monthly_internal_codes[name] = code
+            assigned_codes.add(code)
+        # The only approved fixed exception is the leave-without-pay slot.
+        if '林筠臻' in internal_cols.values():
+            if monthly_internal_codes.get('林筠臻', 23) != 23 or (
+                    23 in assigned_codes and '林筠臻' not in monthly_internal_codes):
+                raise ValueError('林筠臻固定代號 23 與 Excel 名冊衝突')
+            monthly_internal_codes['林筠臻'] = 23
+        missing = set(monthly_internal_codes) - set(internal_cols.values())
+        if missing:
+            raise ValueError('內勤名冊與每日勤休姓名不一致：' + '、'.join(sorted(missing)))
         # A new hire without an assigned code is retained for status
         # auditing, but must never receive an invented number.
+        internal_dates = set()
         for row in range(3, ws_all.max_row + 1):
             raw_date = ws_all.cell(row, 47).value
             if isinstance(raw_date, datetime):
@@ -454,6 +470,9 @@ def parse_excel(file_bytes):
             key = f'{d.year-1911}年{d.month}月{d.day}日'
             if key not in monthly_data:
                 continue
+            if key in internal_dates:
+                raise ValueError(f'{key} 全隊大表內勤日期重複')
+            internal_dates.add(key)
             day_data = monthly_data[key]
             for col, name in internal_cols.items():
                 if any(p.get('name') == name for p in
@@ -470,7 +489,7 @@ def parse_excel(file_bytes):
                     status = '公假'
                 else:
                     status = raw
-                person = {'name': name, 'ban': approved_internal_codes.get(name),
+                person = {'name': name, 'ban': monthly_internal_codes.get(name),
                           'status': status, 'sourceSheet': '全隊大表',
                           'sourceColumn': openpyxl.utils.get_column_letter(col)}
                 if is_leave_status(status):
@@ -478,14 +497,15 @@ def parse_excel(file_bytes):
                 else:
                     day_data['on_duty'].append(person)
 
+        if internal_dates != set(monthly_data):
+            raise ValueError('全隊大表內勤日期與外勤日期不一致')
+
     # ── 全隊大表：主管督勤欄（依職稱，不依外勤姓名） ──
-    # BQ:BS are daily-status cells, not a fixed code/name directory.
+    # The lower BQ:BS roster is distinct from daily supervisor status.
     supervisor_titles = ('隊長', '林副隊長', '陳副隊長', '李秘書', '姚組長', '翁組長')
     if '全隊大表' in wb.sheetnames:
         ws_all = wb['全隊大表']
-        # BQ:BS contain named staff's daily statuses, not a code/name
-        # directory. Do not derive supervisor codes from these cells.
-        fixed_staff = {}
+        fixed_staff = monthly_internal_codes
         # Resolve supervisor titles through their Excel roster names.
         # Titles without a verified name-to-code mapping are skipped safely.
         supervisor_names = {
@@ -885,20 +905,15 @@ def validate_monthly_data_before_write(monthly_data):
         people = list(day.get('on_duty') or []) + list(day.get('off_duty') or [])
         if not people:
             raise ValueError(f'{date_str} 沒有人員資料')
-        # The 20 external names must be present exactly once each day.
-        # Four designated external staff are reconciled, never appended.
+        # External codes still follow the approved 1–20 slot range,
+        # but a vacant name column is not a person. Monthly headcounts
+        # come from the Excel headers, not the previous month's roster.
         external_codes = [p.get('ban') for p in people
                           if p.get('sourceSheet') == '外勤']
-        if external_codes:
-            if len(external_codes) != 20:
-                raise ValueError(f'{date_str} 外勤應有 20 人，實際 {len(external_codes)} 人')
-            if sorted(c for c in external_codes if isinstance(c, int)) != list(range(1, 21)):
-                raise ValueError(f'{date_str} 外勤輪動及固定代號不完整')
-        internal_people = [p for p in people
-                           if p.get('sourceSheet') == '全隊大表']
-        if internal_people and len(internal_people) != 25:
-            raise ValueError(
-                f'{date_str} 全隊大表 AW:BV 應有 25 人，實際 {len(internal_people)} 人')
+        if not external_codes or any(
+                type(code) is not int or not 1 <= code <= 20
+                for code in external_codes):
+            raise ValueError(f'{date_str} 外勤姓名或代號不完整')
         seen_codes = set()
         seen_names = set()
         for person in people:
@@ -981,9 +996,8 @@ def parse_excel_api():
         )
         if source_check.status_code != 200 or source_check.content != excel_bytes:
             raise RuntimeError('原始 Excel 回讀驗證失敗，停止匯入')
-        # The uploaded workbook has no separate verified fixed-code
-        # directory at BQ:BS. Do not mutate the staff table using a
-        # fabricated roster. The daily parse retains known codes only.
+        # Monthly codes live in monthly_duty; importing a historical month
+        # must not overwrite a global staff directory.
         if result['fixedRoster']:
             changed_codes = sync_fixed_roster(result['fixedRoster'])
         else:
